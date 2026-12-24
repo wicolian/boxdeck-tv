@@ -12,6 +12,7 @@ final class AppPicker extends View {
     private final List<HomeView.App> apps;
     private final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
     private final RectF area=new RectF();
+    private final Path mask=new Path();
     private final Typeface medium,bold;
     private final Choice choice;
     private final Bitmap backdrop;
@@ -87,7 +88,12 @@ final class AppPicker extends View {
             c.drawRoundRect(area,25,25,p);
             p.setStyle(Paint.Style.FILL);p.setColor(0xffeaf4ff);
             area.set(x+24,y+20,x+102,y+98);
+            mask.rewind();
+            mask.addRoundRect(area,19,19,Path.Direction.CW);
+            c.save();
+            c.clipPath(mask);
             c.drawBitmap(app.icon,null,area,p);
+            c.restore();
             p.setTypeface(on?bold:medium);
             p.setTextSize(31);
             p.setTextScaleX(Math.min(1,284/Math.max(1,p.measureText(app.label))));
