@@ -80,7 +80,7 @@ public final class MainActivity extends Activity implements FilmPlayer.Listener 
         if (RemoteButtons.AGENTS.equals(action)) navigate(true, false);
         if (RemoteButtons.APPS.equals(action)) allApps();
         if (RemoteButtons.TUNER.equals(action)) {
-            for (String pkg : new String[]{"com.android.tv", "com.realtek.dtv", "com.realtek.tv", "com.droidlogic.android.tv"}) {
+            for (String pkg : new String[]{"com.cltv.hybrid", "com.android.tv", "com.realtek.dtv", "com.realtek.tv", "com.droidlogic.android.tv"}) {
                 Intent tv = LibraryActivity.launchIntent(getPackageManager(),pkg);
                 if (tv != null && launch(tv)) return;
             }

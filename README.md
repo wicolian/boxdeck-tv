@@ -1,117 +1,73 @@
-# boxdeck-tv
+# boxdeck TV
 
-An Android TV home screen that shows your coding agents. From the sofa you see which Claude Code and
-Codex agents are working and which ones stopped and want you, on every machine
-[boxdeck](https://github.com/wicolian/boxdeck) watches, over Tailscale.
+A native Android TV launcher with your own row of apps and a second view for coding agents. Home uses icons from the installed packages. The display feed contains counts, provider limits and light positions. The app never requests thread titles.
 
-![Home screen](docs/home.png)
+## Remote
 
-## What you get
+| Button | What happens |
+|---|---|
+| Home from another app | Return to TV |
+| Home while already here | Switch between TV and Agents |
+| Left and Right | Move through the saved row. One step past the last app opens Agents. |
+| OK | Open the selected app |
+| Back in Agents | Return to the app row |
+| Down | Choose an HDMI input |
+| Up or hold OK | All apps, Inputs, Manage apps, TV settings, or switch views |
+| Grid | All apps |
+| Person | Agents |
+| Media | VLC |
+| Live TV | Tuner if available, otherwise Inputs |
+| YouTube, Netflix and Prime | Launch the corresponding official app |
 
-- **A calm home screen.** A headline answers the one question: *does anything need me?* ("1 agent needs
-  you"). Under it is a slim strip of agent cards, waiting first. Your apps get most of the screen as
-  large logos, four to a row. No
-  ads, no suggestion rows. App logos keep their own colours, because that is how you find an app from
-  across the room.
-- **A status light on every card,** like the LEDs on a router. Amber and steady when an agent waits
-  for you. The theme's accent, slowly breathing, while it works. Nothing blinks.
-- **Omarchy themes, built in:** Tokyo Night, Catppuccin, Gruvbox, Nord, Everforest, Kanagawa, Rosé Pine,
-  Matte Black, Osaka Jade, Ristretto, plus Terminal (green phosphor) and Classic. Pick one under
-  Settings → Theme, which previews it live. Or bring your own:
-  `--es theme_custom "bg=#1a1b26,surface=#24283b,fg=#c0caf5,dim=#565f89,accent=#7aa2f7,warn=#e0af68"`.
-  Settings also has the layout (Shelf or Grid), the font (Inter or JetBrains Mono, both bundled) and
-  alerts.
-- **Fast on a slow TV.** Navigating runs at 60 fps on an Acerpure ACP75P (Google TV 14): median frame
-  10 ms, p90 11 ms, 0 janky frames. It uses 82 MB of memory, against 127 MB for the Google TV home
-  screen. To get there it uses no live blur, and it paints the background once instead of every frame.
-  The surfaces are solid colours mixed to look like glass, and the only constant motion is the
-  breathing light, at 15 fps.
-- **Every herdr pane, full screen.** Press OK on any card. You get the same cards in a grid, grouped by
-  machine, waiting first. Agents outside herdr have no status, so they fold into one line per machine.
-  Pressing Home from anywhere brings you back to the first app.
+The dedicated shortcut buttons require the optional **boxdeck remote buttons** service in Android Accessibility. It filters seven keys from a matching keyboard. It never subscribes to accessibility events or reads window content. Other keys, including Settings, Source, Menu and volume, pass through. Missing apps fall back to the system key handler. Turn off the service in Accessibility to undo it. Check volume repeat on the target firmware before leaving it enabled.
 
-  ![Panes](docs/panes.png)
+Use **Manage apps** to edit the saved row, open the app store and configure alerts. The screensaver moves a dim clock and a read-only count over the same anatomical still. It keeps the existing component name.
 
-- **Alerts, off by default.** Turn them on under Settings → Alerts. Then a toast shows, even during
-  Netflix, when something changes:
-  - a pane goes from working to waiting
-  - a machine goes offline
-  - a PR starts failing CI
-  - a Claude quota window drops under 20%
-  - a disk goes over 90%
+## Build and update
 
-  After 30 minutes or more with the screen off, you get a "While you were away" summary instead.
-- **PRs and CI** in the headline's second line: "12 PRs open, 2 failing CI". boxdeck fetches them with
-  the hub's own `gh` login ([boxdeck#52](https://github.com/wicolian/boxdeck/pull/52)), so the TV never
-  holds a GitHub token.
-- **A Matrix screensaver** in your theme's colours. Above the clock it shows your agents and your
-  quota.
-
-  ![Screensaver](docs/screensaver.png)
-- **It stays reachable after a restart.** Google TV turns wireless debugging off at every boot, and
-  Tailscale does not reconnect by itself. The watcher turns both back on.
-
-## Set up
-
-You need a TV running Android TV or Google TV with developer mode, `adb`, Java 17 and the Android SDK
-(platform 34, build-tools 34), and boxdeck built from `main` after [PR #51](https://github.com/wicolian/boxdeck/pull/51) (read-only tokens) on each machine.
-
-1. **Tailscale on the TV.** Install it from the Play Store and sign in.
-2. **A read-only token on each machine.** On every machine that runs boxdeck:
-
-   ```sh
-   boxdeck token new --read-only tv
-   ```
-
-   A read-only token (`bdr_...`) can only read `/api/boxes`, `/api/agents`, `/api/usage`,
-   `/api/github` and `/api/health`. **Never put a full token (`bd_...`) on a TV.** A full token can run commands on the
-   machine through `/api/run`.
-3. **Build and install.**
-
-   ```sh
-   sh build.sh
-   BOXDECK_URL=http://<hub tailscale ip>:8100 \
-   BOXDECK_TOKEN=bdr_...        \  # the hub's read-only token
-   BOXDECK_TOKEN_MAC=bdr_...    \  # one per other machine, named as boxdeck names it
-   sh install.sh <TV_IP>
-   ```
-
-   Use the hub's Tailscale IP, not its name. If the TV uses Private DNS, MagicDNS names do not resolve.
-
-The hub's `/api/boxes` lists every machine, and the TV reads each machine's `/api/agents` with that
-machine's token. To add a machine to the hub, add it to `boxes` in the hub's boxdeck config.
-
-## The TV's own home screen
-
-On most Google TVs the stock home screen still wins the Home button, even after `install.sh`. The only
-way past it is to turn it off:
+Use Java 17, Android SDK Platform 34 and Build Tools 34.0.0. No Gradle project is required. Set `JAVA_HOME` and `ANDROID_HOME` if the build cannot locate them.
 
 ```sh
-adb shell pm disable-user --user 0 com.google.android.apps.tv.launcherx
-adb shell pm disable-user --user 0 com.google.android.tungsten.setupwraith
+sh build.sh
+adb -s "$TV" install -r out/boxdeck-tv.apk
 ```
 
-**This has a real risk.** On some Google TVs, a Chromecast for example, turning these off left the
-device stuck restarting, and only a factory reset fixed it. Do it only if you can reach the TV over
-adb after a restart. This app's wireless-debugging keeper exists for exactly that. It worked on an
-Acerpure ACP75P (Google TV 14) through several restarts. To undo it, run `pm enable` on both packages.
-For removing ads and bloat, see [tv-detox](https://github.com/Ansub/tv-detox), whose home screen this
-one grew from.
+Keep the signing key and the previous APK. Updates need the installed package’s signing certificate. The draft keeps the original version code for reversible sideloads. Restore a matching earlier build with `adb -s "$TV" install -r previous.apk`. Never uninstall the only available launcher. Check the Home role before and after an update.
 
-## Permissions, and why
+For a first install only, review `install.sh`. It selects the launcher and screensaver and requests wireless debugging access. None of that is required to replace an existing APK. The script does not enable the remote service.
 
-| Permission | Why |
+## Pair the display
+
+The server must support paired display sessions and host the film set. Configure a dedicated HTTPS origin from a trusted Android shell. Supply the origin alone, without a trailing slash, URL path, query string, credentials or tokens.
+
+```sh
+adb -s "$TV" shell am broadcast -n dev.wicolian.boxdecktv/.Configure --es origin https://display.example.com
+```
+
+Open Agents and approve its short code on the owner’s device. The TV uses `/tv/start` and `/tv/poll` and saves only a display-scoped cookie for that exact origin. Changing the origin clears the pairing. Pass `none` as the origin to disconnect. Revoke the display on the server to invalidate its cookie.
+
+The client uses `/tv/state` for counts, anonymized places and provider limits. It ignores unplaced lights and mismatched film versions. A missing network or film leaves a local still and the launcher controls available. No server login is required for local TV apps.
+
+## Film sets
+
+Serve a schema 1 manifest at `/tv/film.json` and four silent H.264 clips under `/tv/film/{version}/`, named `home.mp4`, `in.mp4`, `agents.mp4` and `back.mp4`. They share a 1920 × 1080 frame, 60 fps, matching codec headers and a keyframe at the start of each part. Flights last 114 frames. The native decoder keeps one surface and one rendering clock across all four parts. Idle downloads go to a private staging directory. The client validates length, SHA-256, format, timing and coordinate bounds before switching generations. A failed transfer leaves the working set in place.
+
+## Permissions
+
+| Permission or protected component | Purpose |
 |---|---|
-| `INTERNET` | Reading boxdeck. Nothing else talks to the network. |
-| `FOREGROUND_SERVICE`, `..._SPECIAL_USE` | The watcher, so toasts work while another app is open. |
-| `WRITE_SECURE_SETTINGS` | Only when granted over adb. Turns wireless debugging back on. To revoke: `adb shell pm revoke dev.wicolian.boxdecktv android.permission.WRITE_SECURE_SETTINGS`. |
-| cleartext HTTP | boxdeck on the tailnet is plain HTTP inside WireGuard. |
+| Internet | Display pairing, state and video assets over HTTPS |
+| Network state and Wi-Fi state | Network status in the app manager |
+| Foreground service and special use | Existing watcher and optional count alerts |
+| Write secure settings | Only when explicitly granted by the installer, restore wireless debugging. Revoke with `adb -s "$TV" shell pm revoke dev.wicolian.boxdecktv android.permission.WRITE_SECURE_SETTINGS`. |
+| Request delete packages | Open the system uninstall prompt from the app manager |
+| Configure receiver | Android requires the sender to hold DUMP. Other apps cannot set a server through a Home intent. |
+| Remote buttons service | Only Android can bind it, using BIND_ACCESSIBILITY_SERVICE. |
 
-The watcher also sends Tailscale's own `CONNECT_VPN` broadcast, at boot and when boxdeck can't be
-reached, at most once every 2 minutes.
+The watcher retains its existing Tailscale reconnect request when a configured server cannot be reached.
 
 ## Credits
 
-The home screen code (tiles, inputs, wallpapers, editing) comes from
-[Ansub/tv-detox](https://github.com/Ansub/tv-detox) under the MIT license. The agents panel, the panes
-view, the watcher, the terminal look and the screensaver are new here. MIT, see [LICENSE](LICENSE).
+The app editor and input handling derive from [Ansub/tv-detox](https://github.com/Ansub/tv-detox). The source is MIT licensed. See [LICENSE](LICENSE). [CleanYourTV](https://github.com/Gathin23/cleanyourtv) documents the vendor key-routing issue. The filter here uses the key code and device name because several dedicated buttons share one scan code.
+
+The Home and Agents stills adapt [Brain for Blender by Anderson M. Winkler](https://brainder.org/brain-for-blender/). The surfaces were joined, smoothed, simplified and rendered with custom lighting. These two images retain [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/). See [credits](assets/brain-CREDITS.txt) and the [licence](assets/brain-LICENSE.txt). Geist, Inter and JetBrains Mono are distributed under the SIL Open Font License. Their notices are in [assets/fonts](assets/fonts).
