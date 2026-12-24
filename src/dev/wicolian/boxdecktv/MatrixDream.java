@@ -19,12 +19,7 @@ import java.util.Random;
 // Settings > Screensaver ("Matrix"), or: settings put secure screensaver_components dev.wicolian.boxdecktv/.MatrixDream
 public class MatrixDream extends DreamService {
 
-    // Two quiet lines above the clock, from boxdeck: usage ("5h 87% · 7d 63% · ~$684") and agents
-    // ("◐ 4 waiting  ● 2 working"). Read every 30
-    // seconds while the screensaver runs; empty when boxdeck is not set up or can't be reached, so
-    // the screensaver never shows an error.
-    private volatile int waiting = -1, working = -1, fiveLeft = -1, weekLeft = -1;
-    private volatile double cost = -1;
+    private volatile int waiting = -1, working = -1;
     private volatile boolean dreaming;
     // The rain falls in the theme's accent (blue in Tokyo Night, green in Gruvbox), the agents line uses
     // its warn colour for waiting, the clock its text colour.
@@ -48,19 +43,15 @@ public class MatrixDream extends DreamService {
         super.onDreamingStarted();
         dreaming = true;
         final android.content.SharedPreferences p = getSharedPreferences(Deck.PREFS, 0);
-        if (!Deck.configured(p)) return;
+        if (!Deck.paired(p)) return;
         Thread t = new Thread(() -> {
             while (dreaming) {
                 try {
-                    Deck.Snapshot snap = Deck.snapshot(p);
-                    waiting = snap.waiting();
-                    working = snap.working();
-                    fiveLeft = snap.left("fiveHour");
-                    weekLeft = snap.left("sevenDay");
-                    cost = snap.cost();
+                    Deck.Snapshot snap = new Deck(p).state();
+                    waiting = snap.stale ? -1 : snap.waiting;
+                    working = snap.stale ? -1 : snap.working;
                 } catch (Exception e) {
-                    waiting = working = fiveLeft = weekLeft = -1;
-                    cost = -1;
+                    waiting = working = -1;
                 }
                 try { Thread.sleep(30000); } catch (InterruptedException e) { return; }
             }
@@ -149,20 +140,9 @@ public class MatrixDream extends DreamService {
             String work = dream.working > 0 ? "● " + dream.working + " working" : "";
             String gap = wait.isEmpty() || work.isEmpty() ? "" : "   ";
             float lineY = base - clock.getTextSize() * 1.15f;
-            // Usage, one line up, dim: it is context, not a call to act, unless a quota is low.
-            int five = dream.fiveLeft, week = dream.weekLeft;
-            String use = five < 0 ? "" : "claude 5h " + five + "% left" + (week < 0 ? "" : " \u00B7 7d " + week + "% left")
-                    + (dream.cost < 0 ? "" : String.format(Locale.ROOT, " \u00B7 ~$%.0f today", dream.cost));
-            boolean low = (five >= 0 && five < Deck.QUOTA_LOW) || (week >= 0 && week < Deck.QUOTA_LOW);
-            float useY = lineY - status.getTextSize() * 1.5f;
-            float width = Math.max(clock.measureText(now), Math.max(status.measureText(wait + gap + work), status.measureText(use)));
-            float top = !use.isEmpty() ? useY - status.getTextSize()
-                    : (wait + work).isEmpty() ? base - clock.getTextSize() : lineY - status.getTextSize();
+            float width = Math.max(clock.measureText(now), status.measureText(wait + gap + work));
+            float top = (wait + work).isEmpty() ? base - clock.getTextSize() : lineY - status.getTextSize();
             out.drawRoundRect(right - width - pad / 2, top - pad / 2, right + pad / 2, base + pad / 2, pad / 2, pad / 2, plate);
-            if (!use.isEmpty()) {
-                status.setColor(low ? dream.theme.warn : dream.theme.fgDim());
-                out.drawText(use, right, useY, status);
-            }
             out.drawText(now, right, base, clock);
             if (!work.isEmpty()) { status.setColor(dream.theme.accent); out.drawText(work, right, lineY, status); }
             if (!wait.isEmpty()) {

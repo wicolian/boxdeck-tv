@@ -2,8 +2,7 @@
 # Installs boxdeck-tv on an Android TV / Google TV over adb and makes it the home screen.
 #
 #   sh install.sh <TV_IP[:PORT]>
-#   BOXDECK_URL=http://100.x.y.z:8100 BOXDECK_TOKEN=bdr_... sh install.sh <TV_IP>
-#   BOXDECK_TOKEN_MAC=bdr_... ...      another machine's read-only token (one per machine name)
+#   BOXDECK_URL=https://display.example.com sh install.sh <TV_IP>
 #
 # It does not turn off your TV's own home screen. On many TVs that home screen still wins the Home
 # button; turning it off is a separate, riskier step (see README). Uses out/boxdeck-tv.apk: build
@@ -26,13 +25,13 @@ adb -s "$TV" shell cmd role add-role-holder --user 0 android.app.role.HOME $PKG 
 adb -s "$TV" shell cmd package set-home-activity $PKG/.MainActivity >/dev/null 2>&1 || true
 adb -s "$TV" shell settings put secure screensaver_components $PKG/.MatrixDream
 
-set -- --es stamp "$(date +%s)" --es wallpaper Terminal
-[ -n "$BOXDECK_URL" ] && set -- "$@" --es boxdeck_url "$BOXDECK_URL"
-[ -n "$BOXDECK_TOKEN" ] && set -- "$@" --es boxdeck_token "$BOXDECK_TOKEN"
-for v in $(env | sed -n 's/^BOXDECK_TOKEN_\([A-Za-z0-9_]*\)=.*/\1/p'); do
-  eval "t=\$BOXDECK_TOKEN_$v"
-  set -- "$@" --es "boxdeck_token_$(echo "$v" | tr 'A-Z' 'a-z')" "$t"
-done
-adb -s "$TV" shell am start -n $PKG/.MainActivity "$@" >/dev/null
-adb -s "$TV" shell input keyevent KEYCODE_HOME
+if [ -n "$BOXDECK_URL" ]; then
+  case "$BOXDECK_URL" in
+    none) ;;
+    https://*) case "${BOXDECK_URL#https://}" in *[!a-zA-Z0-9.:-]*) echo "Use an HTTPS origin without a path" >&2; exit 1;; esac ;;
+    *) echo "Use an HTTPS origin without a path" >&2; exit 1;;
+  esac
+  adb -s "$TV" shell am broadcast -n "$PKG/.Configure" --es origin "$BOXDECK_URL"
+fi
+adb -s "$TV" shell am start -n "$PKG/.MainActivity" >/dev/null
 echo "Home now opens: $(adb -s "$TV" shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME | tail -1)"
