@@ -247,8 +247,14 @@ final class HomeView extends View {
             }
         }
         if (!pairing.isEmpty()) {
-            text(54,INK,true);
-            c.drawText(pairing,96,830,p);
+            text(32,INK,false);
+            c.drawText("Code on TV",96,764,p);
+            text(84,INK,true);
+            p.setLetterSpacing(.075f);
+            c.drawText(pairing,96,856,p);
+            text(34,INK,false);
+            c.drawText("On your phone, open Settings and choose Pair a TV.",96,930,p);
+            c.drawText("Enter the code and fill in Name this TV. Choose Pair TV.",96,982,p);
         }
         text(sentenceSize*(1+flight*.75f),INK,false);
         float y=1000-7*flight;

@@ -71,3 +71,9 @@ The watcher retains its existing Tailscale reconnect request when a configured s
 The app editor and input handling derive from [Ansub/tv-detox](https://github.com/Ansub/tv-detox). The source is MIT licensed. See [LICENSE](LICENSE). [CleanYourTV](https://github.com/Gathin23/cleanyourtv) documents the vendor key-routing issue. The filter here uses the key code and device name because several dedicated buttons share one scan code.
 
 The Home and Agents stills adapt [Brain for Blender by Anderson M. Winkler](https://brainder.org/brain-for-blender/). The surfaces were joined, smoothed, simplified and rendered with custom lighting. These two images retain [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/). See [credits](assets/brain-CREDITS.txt) and the [licence](assets/brain-LICENSE.txt). Geist, Inter and JetBrains Mono are distributed under the SIL Open Font License. Their notices are in [assets/fonts](assets/fonts).
+
+## Private DNS
+
+If the TV's DNS resolver cannot look up the display hostname, the protected configuration broadcast accepts an optional `--es address "$TAILNET_IPV4"`. Only an IPv4 address in the shared tailnet range is accepted. Normal DNS runs first on each new connection. Only a name lookup failure can select the saved address for that exact host. HTTPS uses the configured name for the URL, TLS and certificate verification. The app does not change device DNS, VPN settings or trusted certificates. Configure the origin again without the address to remove the fallback.
+
+The build downloads OkHttp, Okio and Kotlin from Maven Central and checks the pinned SHA-256 digests in `http-deps.sh`. See [notices](assets/HTTP-NOTICES.txt) and the [Apache 2.0 licence](assets/Apache-2.0.txt).

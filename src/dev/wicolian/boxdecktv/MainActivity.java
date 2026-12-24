@@ -231,7 +231,7 @@ public final class MainActivity extends Activity implements FilmPlayer.Listener 
                         if (generation!=epoch || !d.current() || !home.inAgents()) return;
                         pairingTicket=next;
                         pairingCode=code;
-                        home.update(null,"Pair this screen from boxdeck.",code);
+                        home.update(null,"",code);
                     });
                 } else {
                     String result=d.poll(ticket);
@@ -256,7 +256,8 @@ public final class MainActivity extends Activity implements FilmPlayer.Listener 
                 main.post(() -> {
                     if (generation!=epoch) return;
                     reading=false;
-                    if (visible) main.postDelayed(refreshTask, pairingTicket==null ? 5000 : 3000);
+                    if (visible) main.postDelayed(refreshTask,
+                            ticket!=null && pairingTicket==null ? 0 : pairingTicket==null ? 5000 : 3000);
                 });
             }
         });
@@ -266,7 +267,7 @@ public final class MainActivity extends Activity implements FilmPlayer.Listener 
         lastInput=SystemClock.elapsedRealtime();
         home.navigate(agents,immediate);
         if (!agents && !pairingCode.isEmpty()) home.update(snapshot,"","");
-        if (agents && !pairingCode.isEmpty()) home.update(null,"Pair this screen from boxdeck.",pairingCode);
+        if (agents && !pairingCode.isEmpty()) home.update(null,"",pairingCode);
         refresh();
     }
 

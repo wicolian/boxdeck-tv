@@ -12,7 +12,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
-import java.net.HttpURLConnection;
+import okhttp3.Response;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.HashMap;
@@ -179,10 +179,10 @@ final class Films {
         check(idle.now() && VERSION.matcher(expected).matches() && !expected.equals(p.getString(CURRENT, "")));
         File root = root(context);
         check(root.isDirectory() || root.mkdirs());
-        HttpURLConnection request = deck.open("/tv/film.json", null);
         byte[] raw;
-        try (InputStream in = request.getInputStream()) { raw = Deck.read(in, 4 * MIB); }
-        finally { request.disconnect(); }
+        try (Response response = deck.open("/tv/film.json", null)) {
+            raw = Deck.read(response.body().byteStream(), 4 * MIB);
+        }
         Films f = new Films(root, raw);
         check(expected.equals(f.version));
         String old = p.getString(CURRENT, ""), backup = p.getString(PREVIOUS, "");
@@ -194,9 +194,9 @@ final class Films {
             for (int i = 0; i < NAMES.length; i++) {
                 check(idle.now() && deck.current());
                 String name = NAMES[i] + ".mp4";
-                HttpURLConnection r = deck.open("/tv/film/" + f.version + "/" + name, null);
-                try (InputStream in = r.getInputStream()) { write(in, new File(stage, name), f.clips[i], idle); }
-                finally { r.disconnect(); }
+                try (Response r = deck.open("/tv/film/" + f.version + "/" + name, null)) {
+                    write(r.body().byteStream(), new File(stage, name), f.clips[i], idle);
+                }
             }
             try (FileOutputStream out = new FileOutputStream(new File(stage, "film.json"))) {
                 out.write(raw);
