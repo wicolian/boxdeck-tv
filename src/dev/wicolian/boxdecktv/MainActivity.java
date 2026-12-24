@@ -28,6 +28,8 @@ public final class MainActivity extends Activity implements FilmPlayer.Listener 
     private SharedPreferences prefs;
     private FilmPlayer player;
     private HomeView home;
+    private FrameLayout page;
+    private AppPicker picker;
     private AlertDialog menu;
     private final Handler main = new Handler();
     private final ExecutorService feed = Executors.newSingleThreadExecutor();
@@ -47,7 +49,7 @@ public final class MainActivity extends Activity implements FilmPlayer.Listener 
         prefs = getSharedPreferences(Deck.PREFS, 0);
         WatchService.keepAdbOn(this);
         WatchService.start(this);
-        FrameLayout page = new FrameLayout(this);
+        page = new FrameLayout(this);
         page.setBackgroundColor(0xff030712);
         player = new FilmPlayer(this, this);
         home = new HomeView(this, player);
@@ -61,6 +63,7 @@ public final class MainActivity extends Activity implements FilmPlayer.Listener 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         if (menu != null) menu.dismiss();
+        closePicker();
         lastInput=SystemClock.elapsedRealtime();
         if (intent.hasCategory(Intent.CATEGORY_HOME)) {
             if (hasWindowFocus() && visible) navigate(!home.inAgents(), false);
@@ -108,6 +111,7 @@ public final class MainActivity extends Activity implements FilmPlayer.Listener 
         keyboardDown = 0;
         pairingTicket = null;
         pairingCode = "";
+        closePicker();
         home.shown(false);
         player.pause();
         super.onStop();
@@ -214,6 +218,7 @@ public final class MainActivity extends Activity implements FilmPlayer.Listener 
                         if (generation!=epoch || !d.current()) return;
                         pairingTicket=null;
                         pairingCode="";
+                        if (films!=null) player.setFilms(films);
                         snapshot=state;
                         home.update(state,state.stale?"Waiting for a fresh update.":"","");
                         updateFilms(d,epoch,state.version);
@@ -244,6 +249,7 @@ public final class MainActivity extends Activity implements FilmPlayer.Listener 
                     if (generation!=epoch) return;
                     if(!Deck.paired(prefs)) clearDisplay();
                     snapshot=null;
+                    player.setFilms(null);
                     home.update(null,"Waiting for boxdeck.","");
                 });
             } finally {
@@ -279,6 +285,7 @@ public final class MainActivity extends Activity implements FilmPlayer.Listener 
 
     @Override public boolean dispatchKeyEvent(KeyEvent key) {
         lastInput=SystemClock.elapsedRealtime();
+        if (picker!=null) return super.dispatchKeyEvent(key);
         int code=key.getKeyCode();
         boolean ok=code==KeyEvent.KEYCODE_DPAD_CENTER || code==KeyEvent.KEYCODE_ENTER || code==KeyEvent.KEYCODE_NUMPAD_ENTER;
         if (ok) {
@@ -313,7 +320,17 @@ public final class MainActivity extends Activity implements FilmPlayer.Listener 
         }
     }
 
-    @Override public void onBackPressed() { if (home.inAgents()) navigate(false,false); }
+    @Override public void onBackPressed() {
+        if (picker!=null) closePicker();
+        else if (home.inAgents()) navigate(false,false);
+    }
+    private void closePicker() {
+        if (picker==null) return;
+        page.removeView(picker);
+        picker=null;
+        home.setVisibility(android.view.View.VISIBLE);
+        home.requestFocus();
+    }
     private void showMenu() {
         choose("boxdeck",Arrays.asList("All apps","Inputs","Manage apps","TV settings",home.inAgents()?"TV":"Agents"),i->{
             if (i==0) allApps();
@@ -339,8 +356,18 @@ public final class MainActivity extends Activity implements FilmPlayer.Listener 
                 if (!pkg.equals(getPackageName()) && !apps.containsValue(pkg)) apps.put(ri.loadLabel(pm).toString(),pkg);
             }
         }
-        List<String> packages=new ArrayList<>(apps.values());
-        choose("All apps",new ArrayList<>(apps.keySet()),i->openApp(packages.get(i)));
+        List<HomeView.App> choices=new ArrayList<>();
+        for (String label:apps.keySet()) {
+            String pkg=apps.get(label);
+            try { choices.add(new HomeView.App(pkg,label,pm.getApplicationIcon(pkg))); }
+            catch (PackageManager.NameNotFoundException removed) { /* Gone since the query. */ }
+        }
+        if (choices.isEmpty()) { launch(new Intent(Settings.ACTION_SETTINGS)); return; }
+        closePicker();
+        picker=new AppPicker(this,choices,pkg->{closePicker();openApp(pkg);});
+        home.setVisibility(android.view.View.INVISIBLE);
+        page.addView(picker,-1,-1);
+        picker.requestFocus();
     }
     private interface Pick { void choose(int index); }
     private void choose(String title,List<String> labels,Pick pick) {

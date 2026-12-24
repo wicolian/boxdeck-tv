@@ -25,6 +25,7 @@ final class HomeView extends View {
         final String key, label;
         final Bitmap icon;
         final Shader light;
+        Bitmap open, closed;
         App(String key, String label, Drawable image) {
             this.key = key;
             this.label = label;
@@ -64,7 +65,11 @@ final class HomeView extends View {
     private final Path clip = new Path();
     private final Matrix projection = new Matrix();
     private final float[] from = new float[8], to = new float[8];
+    private final Bitmap homeStill, agentsStill;
+    private boolean texturesReady;
     private final ColorMatrixFilterCache filters = new ColorMatrixFilterCache();
+    private final Paint raster = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+    private final Bitmap shadow = Bitmap.createBitmap(2,360,Bitmap.Config.ARGB_8888);
     private final Shader glass = new LinearGradient(50,0,165,372,new int[]{0xc91a263a,0xd3080e1a,0xc20c182c},new float[]{0,.55f,1},CLAMP);
     private final Shader shine = new LinearGradient(0,0,0,156,0x1ac8e4ff,0x00c8e4ff,CLAMP);
     private final Shader edge = new LinearGradient(180,0,45,372,new int[]{0xb3cde8ff,0x1aaacdff,0x0daacdff,0x38aaccff},new float[]{0,.38f,.7f,1},CLAMP);
@@ -96,9 +101,15 @@ final class HomeView extends View {
     HomeView(Context context, FilmPlayer film) {
         super(context);
         this.film = film;
+        homeStill=Still.read(context,"home");
+        agentsStill=Still.read(context,"agents");
         medium = Typeface.createFromAsset(context.getAssets(),"fonts/Geist-Medium.ttf");
         bold = Typeface.createFromAsset(context.getAssets(),"fonts/Geist-SemiBold.ttf");
         setFocusable(true);
+        Canvas floor=new Canvas(shadow);
+        floor.translate(0,-720);
+        fill(shade,255);
+        floor.drawRect(0,720,2,1080,p);
     }
     void shown(boolean show) {
         visible = show;
@@ -112,6 +123,11 @@ final class HomeView extends View {
         String old = selected();
         apps.clear();
         apps.addAll(list);
+        texturesReady=false;
+        for(App app : list) {
+            if(app.closed==null) app.closed=layer(app,132,0);
+            if(app.open==null && apps.indexOf(app)<10) app.open=layer(app,684,1);
+        }
         target = Math.min(target, Math.max(0, apps.size()-1));
         for (int i=0; i<apps.size(); i++) if (apps.get(i).key.equals(old)) target = i;
         focus = origin = target;
@@ -143,7 +159,7 @@ final class HomeView extends View {
             film.play(agents ? Films.AGENTS : Films.HOME);
         } else {
             timedByFilm=false;
-            flightStart=SystemClock.uptimeMillis();
+            flightStart=film.showing()?0:SystemClock.uptimeMillis();
             film.play(agents ? Films.IN : Films.BACK);
         }
         invalidate();
@@ -186,7 +202,7 @@ final class HomeView extends View {
         long now=SystemClock.uptimeMillis();
         float step=animate?unit((now-moveStart)/460f):1;
         focus=origin+(target-origin)*MOVE.getInterpolation(step);
-        float progress=agents?1:0;
+        float progress=flight;
         if (flightStart!=0) {
             float phase=unit((timedByFilm?film.position():now-flightStart)/1900f);
             progress=agents?phase:1-phase;
@@ -197,11 +213,30 @@ final class HomeView extends View {
         float z=Math.min(getWidth()/1920f,getHeight()/1080f);
         c.translate((getWidth()-1920*z)/2,(getHeight()-1080*z)/2);
         c.scale(z,z);
+        if (!film.showing()) {
+            Bitmap still=agents?agentsStill:homeStill;
+            if (still!=null) {
+                raster.setAlpha(255);
+                area.set(0,0,1920,1080);
+                c.drawBitmap(still,null,area,raster);
+            } else c.drawColor(0xff08152a);
+        }
         boolean lights=lights(c,now);
-        fill(shade,255);
-        c.drawRect(0,720,1920,1080,p);
+        area.set(0,720,1920,1080);
+        raster.setAlpha(255);
+        c.drawBitmap(shadow,null,area,raster);
         text(44,INK,false);
         c.drawText(time,96,116,p);
+        if (!texturesReady && c.isHardwareAccelerated()) {
+            // Prime the actual RenderThread textures before the first focus move.
+            area.set(96,352,98,354);
+            raster.setAlpha(1);
+            for (App app:apps) {
+                if (app.open!=null) c.drawBitmap(app.open,null,area,raster);
+                c.drawBitmap(app.closed,null,area,raster);
+            }
+            texturesReady=true;
+        }
         if (flight<1) {
             float x=96-148*Math.min(Math.max(0,apps.size()-8),Math.max(0,focus-4));
             for (int i=0;i<apps.size();i++) {
@@ -243,6 +278,24 @@ final class HomeView extends View {
         projection.setPolyToPoly(from,0,to,0,4);
         c.concat(projection);
         area.set(0,0,width,372);
+        if (on < 1) {
+            raster.setAlpha((int)(255*opacity*(1-on)));
+            c.drawBitmap(app.closed,null,area,raster);
+        }
+        if (on > 0) {
+            if(app.open==null) app.open=layer(app,684,1);
+            area.set(0,0,width,372);
+            raster.setAlpha((int)(255*opacity*on));
+            c.drawBitmap(app.open,null,area,raster);
+        }
+        c.restore();
+    }
+
+    private Bitmap layer(App app,int width,float on) {
+        Bitmap result=Bitmap.createBitmap(width,372,Bitmap.Config.ARGB_8888);
+        Canvas c=new Canvas(result);
+        float opacity=1;
+        area.set(0,0,width,372);
         clip.rewind();
         clip.addRoundRect(area,30,30,Path.Direction.CW);
         c.save();
@@ -281,7 +334,8 @@ final class HomeView extends View {
         p.setStrokeWidth(1.5f);
         area.set(.75f,.75f,width-.75f,371.25f);
         c.drawRoundRect(area,30,30,p);
-        c.restore();
+        result.prepareToDraw();
+        return result;
     }
 
     private boolean lights(Canvas c,long now) {

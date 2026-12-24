@@ -1,105 +1,208 @@
 package dev.wicolian.boxdecktv;
 
 import android.content.Context;
-import android.media.MediaPlayer;
-import android.os.SystemClock;
+import android.media.MediaCodec;
+import android.media.MediaExtractor;
+import android.media.MediaFormat;
+import android.os.Process;
+import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
-import java.io.IOException;
 
-/** Keep the last decoded frame on one surface while changing camera shots. */
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.util.ArrayDeque;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/** One decoder, one surface and one presentation clock across every cut and loop. */
 final class FilmPlayer extends SurfaceView implements SurfaceHolder.Callback {
     interface Listener {
         void started(int shot);
         void failed(Films set);
     }
     private final Listener listener;
-    private MediaPlayer decoder;
     private Films set;
-    private boolean ready, foreground, playing;
+    private boolean ready, foreground;
     private int shot;
+    private Playback playback;
     private long firstFrame;
-    private int duration;
+    private int visible = -1;
 
     FilmPlayer(Context context, Listener listener) {
         super(context);
         this.listener = listener;
         getHolder().addCallback(this);
-        getHolder().setFixedSize(1920, 1080);
+        getHolder().setFixedSize(1920,1080);
     }
 
     void setFilms(Films films) {
         if (films == set) return;
         stop();
         set = films;
-        play(shot);
+        start();
     }
-    void resume() { foreground = true; play(shot); }
+    void resume() { foreground = true; start(); }
     void pause() { foreground = false; stop(); }
-    @Override public void surfaceCreated(SurfaceHolder holder) { ready = true; play(shot); }
+    @Override public void surfaceCreated(SurfaceHolder holder) { ready = true; start(); }
     @Override public void surfaceDestroyed(SurfaceHolder holder) { ready = false; stop(); }
     @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {}
 
+    private void start() {
+        if (playback != null || !foreground || !ready || set == null) return;
+        playback = new Playback(set,getHolder().getSurface(),shot);
+        playback.start();
+    }
+
+    boolean showing() { return playback != null && visible >= 0; }
+
     void play(int next) {
-        if (decoder != null && next == shot) return;
-        stop();
         shot = next;
-        if (!foreground || !ready || set == null) return;
-        try {
-            MediaPlayer p = decoder = new MediaPlayer();
-            p.setDataSource(set.source(shot).getAbsolutePath());
-            p.setVolume(0, 0);
-            p.setDisplay(getHolder());
-            p.setLooping(shot == Films.HOME || shot == Films.AGENTS);
-            p.setOnPreparedListener(m -> {
-                if (decoder != m) return;
-                duration = m.getDuration();
-                m.start();
-            });
-            p.setOnInfoListener((m, what, extra) -> {
-                if (decoder == m && what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START && !playing) {
-                    playing = true;
-                    firstFrame = SystemClock.elapsedRealtime();
-                    listener.started(shot);
-                }
-                return false;
-            });
-            p.setOnErrorListener((m, what, extra) -> { if (decoder == m) fail(); return true; });
-            p.setOnCompletionListener(m -> {
-                if (m == decoder) play(shot == Films.IN ? Films.AGENTS : Films.HOME);
-            });
-            p.prepareAsync();
-        } catch (IOException | RuntimeException e) { fail(); }
+        if (playback != null) playback.requested.set(next);
     }
 
     int position() {
-        if (!playing || decoder == null || duration <= 0) return 0;
-        try {
-            if (android.os.Build.VERSION.SDK_INT >= 23) {
-                android.media.MediaTimestamp t = decoder.getTimestamp();
-                if (t != null) {
-                    long us = t.getAnchorMediaTimeUs() + (long)((System.nanoTime() - t.getAnchorSytemNanoTime()) * t.getMediaClockRate() / 1000);
-                    return (int)Math.max(0, Math.min(duration - 1, us / 1000));
+        if (visible < 0 || set == null) return 0;
+        long elapsed = Math.max(0,System.nanoTime()-firstFrame);
+        int duration = set.clips[visible].frames * 1000 / 60;
+        int ms = (int)(elapsed / 1000000);
+        return (visible == Films.HOME || visible == Films.AGENTS) ? ms % duration : Math.min(ms,duration-1);
+    }
+
+    float[] positions(String version) {
+        if (visible < 0 || set == null || !set.version.equals(version)) return null;
+        float[][] rows = set.clips[visible].places;
+        return rows.length == 1 ? rows[0] : rows[Math.min(rows.length-1,position()*60/1000)];
+    }
+
+    private void stop() {
+        Playback old = playback;
+        visible = -1;
+        playback = null;
+        if (old != null) {
+            old.running = false;
+            try { old.join(300); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        }
+    }
+
+    private static final class Cut {
+        final int shot;
+        final long frame;
+        Cut(int shot, long frame) { this.shot=shot; this.frame=frame; }
+    }
+
+    private final class Playback extends Thread {
+        final Films films;
+        final Surface surface;
+        final AtomicInteger requested;
+        volatile boolean running = true;
+
+        Playback(Films films,Surface surface,int initial) {
+            super("display-film");
+            this.films=films;
+            this.surface=surface;
+            requested=new AtomicInteger(initial);
+        }
+
+        @Override public void run() {
+            Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY);
+            MediaExtractor[] sources = new MediaExtractor[4];
+            MediaCodec codec = null;
+            try {
+                MediaFormat format = null;
+                for(int i=0; i<sources.length; i++) {
+                    MediaExtractor src = sources[i] = new MediaExtractor();
+                    src.setDataSource(films.source(i).getAbsolutePath());
+                    src.selectTrack(0);
+                    MediaFormat next = src.getTrackFormat(0);
+                    if (format == null) format=next;
+                    for (String key : new String[]{"csd-0","csd-1"}) {
+                        if (!java.util.Objects.equals(format.getByteBuffer(key),next.getByteBuffer(key)))
+                            throw new IOException("Incompatible video headers");
+                    }
+                }
+                if (!running) return;
+                codec = MediaCodec.createDecoderByType("video/avc");
+                codec.configure(format,surface,null,0);
+                codec.start();
+                decode(codec,sources);
+            } catch (Exception badFilm) {
+                post(() -> {
+                    if (playback!=this) return;
+                    set=null;
+                    playback=null;
+                    visible=-1;
+                    listener.failed(films);
+                });
+            } finally {
+                if(codec!=null) codec.release();
+                for(MediaExtractor src:sources) if(src!=null) src.release();
+            }
+        }
+
+        private void decode(MediaCodec codec,MediaExtractor[] sources) throws IOException {
+            MediaCodec.BufferInfo out = new MediaCodec.BufferInfo();
+            ArrayDeque<Cut> cuts = new ArrayDeque<>();
+            long origin = 0, submitted = 0, sectionStart = 0, released = 0, lastOutput = 0;
+            int clip=-1;
+            boolean boundary=true;
+            while (running) {
+                // Keep decode reorder headroom but avoid queuing a whole remote press worth of video.
+                boolean full = submitted - released >= 6 && System.nanoTime()-lastOutput < 25000000L;
+                int index = full ? -1 : codec.dequeueInputBuffer(0);
+                if (index>=0) {
+                    int want = requested.getAndSet(-1);
+                    if (want!=-1 || boundary) {
+                        if (want!=-1) clip=want;
+                        else if (clip==Films.IN) clip=Films.AGENTS;
+                        else if (clip==Films.BACK) clip=Films.HOME;
+                        MediaExtractor source=sources[clip];
+                        source.seekTo(0,MediaExtractor.SEEK_TO_CLOSEST_SYNC);
+                        if ((source.getSampleFlags() & MediaExtractor.SAMPLE_FLAG_SYNC)==0) throw new IOException();
+                        sectionStart=submitted;
+                        cuts.addLast(new Cut(clip,sectionStart));
+                    }
+                    MediaExtractor src=sources[clip];
+                    ByteBuffer buf=codec.getInputBuffer(index);
+                    if(buf==null) throw new IOException();
+                    buf.clear();
+                    int size=src.readSampleData(buf,0);
+                    if(size<=0) throw new IOException();
+                    // Compressed samples arrive in decode order. Preserve B-frame presentation times.
+                    long pts=sectionStart*1000000L/60 + src.getSampleTime();
+                    codec.queueInputBuffer(index,0,size,pts,0);
+                    submitted++;
+                    boundary=!src.advance();
+                }
+                int output=codec.dequeueOutputBuffer(out,index<0 ? 2500 : 0);
+                if (output<0) continue;
+                long frame=(out.presentationTimeUs*60+500000)/1000000;
+                long now=System.nanoTime();
+                if (origin==0) origin=now+50000000L-frame*1000000000L/60;
+                long when=origin+frame*1000000000L/60;
+                if (now-when>80000000L) {
+                    origin+=now-when;
+                    when=now;
+                }
+                // Bound input latency without polling the decoder or filling a second surface.
+                while(running && when-System.nanoTime()>50000000L)
+                    java.util.concurrent.locks.LockSupport.parkNanos(when-System.nanoTime()-40000000L);
+                if(!running) break;
+                codec.releaseOutputBuffer(output,when);
+                lastOutput=System.nanoTime();
+                released++;
+                while (!cuts.isEmpty() && cuts.getFirst().frame<=frame) {
+                    Cut cut=cuts.removeFirst();
+                    long start=origin+cut.frame*1000000000L/60;
+                    postDelayed(() -> {
+                        if(playback!=this) return;
+                        firstFrame=start;
+                        if (visible == cut.shot) return;
+                        visible=cut.shot;
+                        FilmPlayer.this.shot=cut.shot;
+                        listener.started(cut.shot);
+                    },Math.max(0,(start-System.nanoTime())/1000000));
                 }
             }
-            return decoder.getCurrentPosition();
-        } catch (IllegalStateException e) { return (int)((SystemClock.elapsedRealtime() - firstFrame) % duration); }
-    }
-    float[] positions(String version) {
-        if (!playing || set == null || !set.version.equals(version)) return null;
-        float[][] rows = set.clips[shot].places;
-        return rows.length == 1 ? rows[0] : rows[Math.min(rows.length - 1, Math.max(0, position()) * 60 / 1000)];
-    }
-    private void fail() {
-        Films bad = set;
-        stop();
-        set = null;
-        listener.failed(bad);
-    }
-    private void stop() {
-        playing = false;
-        MediaPlayer p = decoder;
-        decoder = null;
-        if (p != null) p.release();
+        }
     }
 }
