@@ -1,0 +1,4 @@
+<resources>
+    <string name="remote_label">boxdeck remote buttons</string>
+    <string name="remote_description">Open apps and TV inputs with the shortcut buttons on your remote. Other keys pass through. No screen access or key history.</string>
+</resources>

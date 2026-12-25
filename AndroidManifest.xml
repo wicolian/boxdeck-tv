@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="dev.wicolian.boxdecktv" android:versionCode="1" android:versionName="0.1.0">
+    package="dev.wicolian.boxdecktv" android:versionCode="1" android:versionName="0.2.0-draft">
     <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="34" />
     <!-- Only for the network tile: Wi-Fi, Ethernet or offline, and the Wi-Fi signal. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
-    <!-- Only for the agents panel: reads boxdeck over the tailnet. Off until a boxdeck URL is set. -->
+    <!-- The display feed and films use an explicitly paired HTTPS connection. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- The watcher: "agent needs you" toasts during any app, kept alive as a foreground service. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -38,8 +38,7 @@
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
     <uses-feature android:name="android.software.leanback" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
-    <!-- Cleartext is for boxdeck on the tailnet (plain http inside WireGuard). -->
-    <application android:label="boxdeck" android:icon="@drawable/icon" android:allowBackup="false" android:usesCleartextTraffic="true"
+    <application android:label="boxdeck" android:icon="@drawable/icon" android:allowBackup="false" android:usesCleartextTraffic="false"
         android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen">
         <activity android:name=".MainActivity"
             android:exported="true"
@@ -53,9 +52,16 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
-        <!-- Every herdr pane on every machine, opened with OK on the agents panel. -->
-        <activity android:name=".DeckActivity" android:exported="false"
+        <receiver android:name=".Configure" android:exported="true" android:permission="android.permission.DUMP" />
+        <activity android:name=".LibraryActivity" android:exported="false"
             android:screenOrientation="landscape" android:excludeFromRecents="true" />
+        <service android:name=".RemoteButtons" android:exported="true"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE" android:label="@string/remote_label">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data android:name="android.accessibilityservice" android:resource="@xml/remote" />
+        </service>
         <service android:name=".WatchService" android:exported="false"
             android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"

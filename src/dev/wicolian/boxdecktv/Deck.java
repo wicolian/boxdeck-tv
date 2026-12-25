@@ -1,200 +1,171 @@
 package dev.wicolian.boxdecktv;
 
 import android.content.SharedPreferences;
-
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
-import java.util.ArrayList;
+import java.net.InetAddress;
+import java.net.UnknownHostException;
 import java.util.Collections;
-import java.util.List;
+import java.util.concurrent.TimeUnit;
+import okhttp3.Dns;
+import okhttp3.MediaType;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.RequestBody;
+import okhttp3.Response;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 
-// Reads boxdeck (https://github.com/wicolian/boxdeck): the hub's /api/boxes lists every machine, then
-// each machine's /api/agents lists its agents, with the herdr pane they run in when there is one.
-// Every machine needs its own read-only token (bdr_): the hub's is boxdeck_token, another machine's
-// is boxdeck_token_<name> (like boxdeck_token_mac). A machine without one shows its count only.
+/** The TV only knows a display cookie, never a user, API token, thread ID or title. */
 final class Deck {
-    static final String PREFS = "config", URL_KEY = "boxdeck_url", TOKEN_KEY = "boxdeck_token";
-    private static final int TIMEOUT_MS = 6000;
-
-    static final class Agent {
-        String box, kind, model, cwd, title, status, key;
-        long secs;
-        boolean waiting() { return "idle".equals(status) || "done".equals(status); }
-        boolean working() { return "working".equals(status); }
-        boolean inPane() { return status != null; }
-    }
-
-    static final class Box {
-        String name, error;
-        boolean ok = true, listed; // listed: its agents were read, not only counted
-        int count, diskPct = -1;
-        JSONObject usage;
-        static final int DISK_FULL = 90; // percent: from here the disk shows, in amber
-        boolean diskFull() { return diskPct >= DISK_FULL; }
-        double costToday() {
-            double c = 0;
-            JSONObject today = usage == null ? null : usage.optJSONObject("today");
-            if (today != null) for (String p : new String[] {"claude", "codex"}) {
-                JSONObject t = today.optJSONObject(p);
-                if (t != null) c += t.optDouble("costUsd", 0);
-            }
-            return c;
-        }
-        final List<Agent> agents = new ArrayList<>();
-        int working() { int n = 0; for (Agent a : agents) if (a.working()) n++; return n; }
-        int waiting() { int n = 0; for (Agent a : agents) if (a.waiting()) n++; return n; }
-    }
-
-    static final class Refused extends Exception {
-        final int code;
-        Refused(int code) { super("HTTP " + code); this.code = code; }
-    }
-
-    static boolean configured(SharedPreferences p) {
-        return p.getString(URL_KEY, null) != null && p.getString(TOKEN_KEY, null) != null;
-    }
-
-    static List<Box> fetch(SharedPreferences p) throws Exception {
-        String hub = p.getString(URL_KEY, ""), hubToken = p.getString(TOKEN_KEY, "");
-        JSONArray all = new JSONArray(get(hub + "/api/boxes", hubToken));
-        // Configured machines before discovered ones, so a machine keeps the name its token is saved under.
-        JSONArray rows = new JSONArray();
-        for (int pass = 0; pass < 2; pass++)
-            for (int i = 0; i < all.length(); i++)
-                if (all.getJSONObject(i).optBoolean("discovered") == (pass == 1)) rows.put(all.getJSONObject(i));
-        List<Box> out = new ArrayList<>();
-        // The hub can list a machine twice: once from its config and once found on the tailnet
-        // ("discovered"). Keep the first row for each name or URL.
-        java.util.Set<String> seen = new java.util.HashSet<>();
-        for (int i = 0; i < rows.length(); i++) {
-            JSONObject r = rows.getJSONObject(i);
-            String rowUrl = r.optString("url", "").replaceAll("/+$", "");
-            if (!seen.add("n:" + r.optString("name")) | (!rowUrl.isEmpty() && !seen.add("u:" + rowUrl))) continue;
-            Box b = new Box();
-            b.name = r.optString("name", "box");
-            b.ok = r.optBoolean("ok", true);
-            b.count = r.optInt("agents", 0);
-            b.usage = r.optJSONObject("usage");
-            JSONObject health = r.optJSONObject("health");
-            if (health != null) b.diskPct = health.optInt("diskPct", -1);
-            boolean local = r.optBoolean("local");
-            String url = local ? hub : r.optString("url", "").replaceAll("/+$", "");
-            String token = local ? hubToken : p.getString(TOKEN_KEY + "_" + b.name, null);
-            if (b.ok && token != null && !url.isEmpty()) {
-                try {
-                    JSONArray agents = new JSONArray(get(url + "/api/agents", token));
-                    for (int j = 0; j < agents.length(); j++) b.agents.add(agent(b.name, agents.getJSONObject(j)));
-                    b.listed = true;
-                } catch (Exception e) {
-                    b.error = e instanceof Refused ? "token refused" : "unreachable";
-                }
-            }
-            // Waiting first, then working, then the rest; newest first inside each.
-            Collections.sort(b.agents, (x, y) -> {
-                int rx = x.waiting() ? 0 : x.working() ? 1 : 2, ry = y.waiting() ? 0 : y.working() ? 1 : 2;
-                return rx != ry ? rx - ry : Long.compare(x.secs, y.secs);
-            });
-            out.add(b);
-        }
-        return out;
-    }
-
-    // Everything one poll knows: machines, the Claude quota (per account, so taken from the first
-    // machine that reports it) and the GitHub summary, if boxdeck serves one.
+    static final String PREFS = "config";
+    static final String ORIGIN = "display_origin", COOKIE = "display_cookie";
     static final class Snapshot {
-        final List<Box> boxes;
-        final JSONObject github; // null when boxdeck has no /api/github or it is not ok
-        Snapshot(List<Box> boxes, JSONObject github) { this.boxes = boxes; this.github = github; }
-
-        JSONObject quota(String window) { // "fiveHour" or "sevenDay"
-            for (Box b : boxes) {
-                JSONObject q = b.usage == null ? null : b.usage.optJSONObject("quota");
-                JSONObject c = q == null ? null : q.optJSONObject("claude");
-                JSONObject w = c == null ? null : c.optJSONObject(window);
-                if (w != null && w.has("pct")) return w;
+        final int working, waiting;
+        final String version;
+        final boolean stale;
+        final byte[] lights = new byte[64];
+        final int[] left = {-1, -1};
+        final long[] reset = new long[2];
+        Snapshot(JSONObject data) throws Exception {
+            version = data.optString("filmVersion", "");
+            JSONObject live = data.getJSONObject("live");
+            stale = live.optBoolean("stale", true);
+            working = count(live.getJSONArray("agents"), (byte)1);
+            waiting = count(live.getJSONArray("needsYou"), (byte)2);
+            JSONArray limits = data.optJSONArray("limits");
+            for (int i = 0; limits != null && i < limits.length(); i++) {
+                JSONObject entry = limits.getJSONObject(i);
+                int provider = Arrays.asList("Claude", "Codex").indexOf(entry.optString("provider"));
+                if (provider < 0 || entry.isNull("left")) continue;
+                int value = (int)Math.round(entry.getDouble("left"));
+                if (value < 0 || value > 100 || left[provider] >= 0 && value >= left[provider]) continue;
+                left[provider] = value;
+                reset[provider] = entry.optLong("resetAt", 0);
             }
-            return null;
         }
-
-        // Percent left in a quota window, or -1 when nobody reports it.
-        int left(String window) {
-            JSONObject w = quota(window);
-            return w == null ? -1 : 100 - (int) Math.round(Math.max(0, Math.min(100, w.optDouble("pct", 0))));
-        }
-
-        double cost() { double c = 0; for (Box b : boxes) c += b.costToday(); return c; }
-        int waiting() { int n = 0; for (Box b : boxes) n += b.waiting(); return n; }
-        int working() { int n = 0; for (Box b : boxes) n += b.working(); return n; }
-    }
-
-    static final int QUOTA_LOW = 20; // percent left: from here the quota shows, and alerts, in amber
-
-    static Snapshot snapshot(SharedPreferences p) throws Exception {
-        List<Box> boxes = fetch(p);
-        JSONObject gh = null;
-        try {
-            JSONObject o = new JSONObject(get(p.getString(URL_KEY, "") + "/api/github", p.getString(TOKEN_KEY, "")));
-            if (o.optBoolean("ok")) gh = o;
-        } catch (Exception ignored) {} // older boxdeck, no gh on the hub, or gh is down: no PR line
-        return new Snapshot(boxes, gh);
-    }
-
-    // "21:40" for an ISO time like "2026-10-20T19:39:59.77+00:00", in the TV's time zone.
-    static String clock(String iso) {
-        if (iso == null || iso.isEmpty()) return "";
-        try {
-            String s = iso.replaceAll("\\.\\d+", "").replace("Z", "+00:00");
-            java.text.SimpleDateFormat in = new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", java.util.Locale.ROOT);
-            return new java.text.SimpleDateFormat("HH:mm", java.util.Locale.ROOT).format(in.parse(s));
-        } catch (Exception e) {
-            return "";
-        }
-    }
-
-    private static Agent agent(String box, JSONObject o) {
-        Agent a = new Agent();
-        a.box = box;
-        a.kind = o.optString("kind", "agent");
-        a.model = o.optString("model", "");
-        a.cwd = o.optString("cwd", "");
-        a.secs = o.optLong("secs", 0);
-        a.title = o.isNull("terminal_title_stripped") ? null : o.optString("terminal_title_stripped", null);
-        a.status = o.isNull("agent_status") ? null : o.optString("agent_status", null);
-        String tab = o.isNull("tab_id") ? null : o.optString("tab_id", null);
-        a.key = box + "/" + (tab != null ? tab : "pid" + o.optLong("pid"));
-        return a;
-    }
-
-    // "3d 4h", "1h 27m", "12m": how long an agent has run, short enough for a TV row.
-    static String age(long secs) {
-        long m = secs / 60, h = m / 60, d = h / 24;
-        if (d > 0) return d + "d " + (h % 24) + "h";
-        if (h > 0) return h + "h " + (m % 60) + "m";
-        return Math.max(1, m) + "m";
-    }
-
-    static String get(String url, String token) throws Exception {
-        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
-        c.setConnectTimeout(TIMEOUT_MS);
-        c.setReadTimeout(TIMEOUT_MS);
-        c.setRequestProperty("Authorization", "Bearer " + token);
-        c.setRequestProperty("Accept", "application/json");
-        try {
-            int code = c.getResponseCode();
-            if (code != 200) throw new Refused(code);
-            try (InputStream in = c.getInputStream()) {
-                ByteArrayOutputStream buf = new ByteArrayOutputStream();
-                byte[] b = new byte[8192];
-                for (int n; (n = in.read(b)) > 0; ) buf.write(b, 0, n);
-                return buf.toString("UTF-8");
+        private int count(JSONArray rows, byte kind) {
+            for (int i = 0; i < rows.length(); i++) {
+                JSONObject row = rows.optJSONObject(i);
+                int slot = row == null ? -1 : row.optInt("place", -1);
+                if (slot >= 0 && slot < lights.length) lights[slot] = kind;
             }
-        } finally {
-            c.disconnect();
+            return rows.length();
         }
     }
+
+    static boolean configured(SharedPreferences p) { return p.contains(ORIGIN); }
+    static boolean paired(SharedPreferences p) { return configured(p) && p.contains(COOKIE); }
+
+    static boolean validOrigin(String value) {
+        try {
+            URI u = new URI(value);
+            return "https".equals(u.getScheme()) && u.getHost() != null && u.getUserInfo() == null
+                    && u.getPort() <= 65535 && u.getPort() != 0 && value.equals("https://" + u.getRawAuthority());
+        } catch (Exception malformed) { return false; }
+    }
+
+    static final String ADDRESS = "display_address";
+
+    // A numeric address supplied by the device owner may only name a tailnet peer.
+    // Do not change the URL, TLS server name, certificate policy or Host header.
+    static byte[] tailnetAddress(String address) {
+        if (address == null) return null;
+        String[] parts = address.split("[.]", -1);
+        if (parts.length != 4) return null;
+        byte[] value = new byte[4];
+        for (int i = 0; i < parts.length; i++) {
+            if (!parts[i].matches("0|[1-9][0-9]{0,2}")) return null;
+            int octet = Integer.parseInt(parts[i]);
+            if (octet > 255) return null;
+            value[i] = (byte) octet;
+        }
+        return value[0] == 100 && (value[1] & 0xc0) == 0x40 ? value : null;
+    }
+
+    private static final OkHttpClient HTTP = new OkHttpClient.Builder()
+            .connectTimeout(6, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS)
+            .followRedirects(false).followSslRedirects(false).build();
+
+    private final SharedPreferences prefs;
+    final String origin;
+    private final String cookie, address;
+    private final OkHttpClient client;
+    Deck(SharedPreferences p) {
+        prefs = p;
+        origin = p.getString(ORIGIN, "");
+        cookie = p.getString(COOKIE, "");
+        address = p.getString(ADDRESS, "");
+        byte[] ip = tailnetAddress(address);
+        if (ip == null || !validOrigin(origin)) {
+            client = HTTP;
+        } else {
+            String host = URI.create(origin).getHost();
+            client = HTTP.newBuilder().dns(name -> {
+                try {
+                    return Dns.SYSTEM.lookup(name);
+                } catch (UnknownHostException missing) {
+                    if (!name.equalsIgnoreCase(host)) throw missing;
+                    return Collections.singletonList(InetAddress.getByAddress(name, ip));
+                }
+            }).build();
+        }
+    }
+    boolean current() {
+        return origin.equals(prefs.getString(ORIGIN, "")) && cookie.equals(prefs.getString(COOKIE, ""))
+                && address.equals(prefs.getString(ADDRESS, ""));
+    }
+
+    Response open(String path, String body) throws IOException {
+        if (!validOrigin(origin) || !current() || !path.startsWith("/tv/") || path.contains(".."))
+            throw new IOException("Display address changed");
+        Request.Builder request = new Request.Builder().url(origin + path).header("Origin", origin);
+        if (body == null) {
+            if (cookie.isEmpty()) throw new IOException("Pair this display");
+            request.header("Cookie", "boxdeck_display=" + cookie);
+        } else {
+            if (!path.equals("/tv/start") && !path.equals("/tv/poll")) throw new IOException();
+            request.post(RequestBody.create(body, MediaType.get("application/json")));
+        }
+        Response response = client.newCall(request.build()).execute();
+        if (response.code() == 200 && response.body() != null) return response;
+        response.close();
+        if (response.code() == 401 && path.equals("/tv/state") && current()) {
+            prefs.edit().remove(COOKIE).remove(Films.CURRENT).remove(Films.PREVIOUS).apply();
+        }
+        throw new IOException("HTTP " + response.code());
+    }
+
+    static byte[] read(InputStream in, int limit) throws IOException {
+        ByteArrayOutputStream buf = new ByteArrayOutputStream();
+        byte[] b = new byte[8192];
+        for (int n; (n = in.read(b)) != -1; ) {
+            if (buf.size() + n > limit) throw new IOException("Display response too large");
+            buf.write(b, 0, n);
+        }
+        return buf.toByteArray();
+    }
+
+    private JSONObject json(String path, String body) throws Exception {
+        try (Response c = open(path, body); InputStream in = c.body().byteStream()) {
+            JSONObject result = new JSONObject(new String(read(in, 1024 * 1024), StandardCharsets.UTF_8));
+            if (path.equals("/tv/poll") && "paired".equals(result.optString("state"))) {
+                String h = c.header("Set-Cookie");
+                String pair = h == null ? "" : h.split(";", 2)[0];
+                if (!pair.matches("boxdeck_display=[A-Za-z0-9_-]{16,128}") || !current()) throw new IOException();
+                prefs.edit().putString(COOKIE, pair.substring(pair.indexOf('=') + 1)).apply();
+            }
+            return result;
+        }
+    }
+    JSONObject begin() throws Exception { return json("/tv/start", "{}"); }
+    String poll(String ticket) throws Exception {
+        return json("/tv/poll", new JSONObject().put("ticket", ticket).toString()).getString("state");
+    }
+    Snapshot state() throws Exception { return new Snapshot(json("/tv/state", null)); }
 }

@@ -1,0 +1,9 @@
+Brain for Blender by Anderson M. Winkler
+https://brainder.org/brain-for-blender/
+Creative Commons Attribution-ShareAlike 3.0 Unported
+https://creativecommons.org/licenses/by-sa/3.0/
+
+The hemispheres, cerebellum and stem were joined, smoothed and simplified.
+Home and Agents were rendered with original shaders from these surfaces
+without user data. The adaptations home.webp and agents.webp are shared
+under CC BY-SA 3.0. See brain-LICENSE.txt.

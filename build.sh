@@ -15,6 +15,8 @@ BT=$SDK/build-tools/34.0.0; JAR=$SDK/platforms/android-34/android.jar
 
 rm -rf out; mkdir -p out/classes out/dex out/gen/dev/wicolian/boxdecktv
 
+sh http-deps.sh out/http
+
 # Turn the app list into Apps.java.
 {
   echo "package dev.wicolian.boxdecktv;"
@@ -27,10 +29,10 @@ rm -rf out; mkdir -p out/classes out/dex out/gen/dev/wicolian/boxdecktv
 "$BT/aapt2" link -o out/base.apk -I "$JAR" --manifest AndroidManifest.xml --min-sdk-version 21 --target-sdk-version 34 -A assets out/res.zip
 # shellcheck disable=SC2046 # javac and d8 want one argument per file, so the list is split on purpose
 javac -nowarn -Xlint:-options -encoding UTF-8 -source 1.8 -target 1.8 -bootclasspath "$JAR:$BT/core-lambda-stubs.jar" \
-  -d out/classes $(find src out/gen -name "*.java")
+  -classpath "out/http/*" -d out/classes $(find src out/gen -name "*.java")
 # shellcheck disable=SC2046 # same here
-"$BT/d8" --min-api 21 --release --lib "$JAR" --output out/dex $(find out/classes -name '*.class')
-cp out/base.apk out/unsigned.apk; (cd out/dex && zip -q ../unsigned.apk classes.dex)
+"$BT/d8" --min-api 21 --release --lib "$JAR" --output out/dex out/http/*.jar $(find out/classes -name '*.class')
+cp out/base.apk out/unsigned.apk; (cd out/dex && zip -q ../unsigned.apk classes*.dex)
 "$BT/zipalign" -f 4 out/unsigned.apk out/aligned.apk
 
 # A signing key is made on first build. Keep key.jks: updates must be signed with the same key.
